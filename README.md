@@ -1,64 +1,69 @@
 # LabAriev Engineering Harness
 
-Harness verifikasi lokal untuk Codex CLI di Ubuntu WSL. Paket ini memuat enam
-agen, sebelas skill, satu MCP Python STDIO, template onboarding dan proyek
-contoh. Baca [arsitektur](docs/ARCHITECTURE.md), [analisis referensi](docs/REFERENCE_ANALYSIS.md)
-dan [usulan instruksi global](docs/GLOBAL_AGENTS.md) sebelum pemasangan.
+A local verification harness for Codex CLI on Ubuntu WSL. It includes six
+agents, eleven skills, a Python MCP server that uses STDIO, onboarding
+templates, and an example project. Before installing, read the
+[architecture overview](docs/ARCHITECTURE.md),
+[reference analysis](docs/REFERENCE_ANALYSIS.md), and
+[proposed global instructions](docs/GLOBAL_AGENTS.md).
 
-## Pemasangan
+## Installation
 
-Memerlukan Python 3.11+, uv dan Codex CLI. Pemasangan lokal diuji pada Codex
-CLI 0.172.0. Gate proses memerlukan sebuah Bubblewrap yang mendukung
-`--ro-bind-fd`, namespace Linux, dan `libseccomp.so.2`. Gate internal dapat
-dipakai selama MCP aktif sekalipun gate proses berstatus Blocked.
+Requires Python 3.11+, uv, and Codex CLI. Local installation was tested with
+Codex CLI 0.172.0. Process-based gates require Bubblewrap with support for
+`--ro-bind-fd`, Linux namespaces, and `libseccomp.so.2`. Internal gates are
+available while the MCP server is running, even when process-based gates are
+marked `Blocked`.
 
-Jalankan preview dan tinjau perubahan serta strategi backup sebelum memasang.
+Run a dry run to review the changes and backup plan before installing.
 
 ```bash
 ./install.sh --dry-run --workspace "$(realpath example)"
 ./install.sh --dry-run --mode plugin --workspace "$(realpath example)"
 ```
 
-Setelah menyetujui pemasangan, jalankan salah satu perintah berikut.
+When you're ready to install, run one of these commands.
 
 ```bash
 ./install.sh --workspace "$(realpath example)"
 ./install.sh --mode plugin --workspace "$(realpath example)"
 ```
 
-Standalone adalah mode bawaan. Mode plugin memakai `codex plugin marketplace add`
-dan `codex plugin add` dengan paket lokal, sedangkan standalone memakai `codex mcp add`.
-Paket dari source tree memakai nama executable `labariev-harness` sebagai
-kontrak untuk distribusi manual. Installer mode plugin menggantinya dengan
-interpreter dan entry point absolut dari instalasi terkelola, serta workspace
-yang dipilih. Mode ini memuat satu server dari plugin. Agen tetap berada di
-`$CODEX_HOME/agents`.
+Standalone is the default mode and registers the server with `codex mcp add`.
+Plugin mode uses `codex plugin marketplace add` and `codex plugin add` with the
+local package. The package in the source tree expects an executable named
+`labariev-harness` for manual distribution. In plugin mode, the installer
+configures the absolute paths to the managed Python interpreter and entry
+point, along with the selected workspace. This mode loads one server from the
+plugin. Agents remain in `$CODEX_HOME/agents`.
 
-Installer menambahkan blok bertanda ke `$CODEX_HOME/AGENTS.md` dan
-mencadangkan konfigurasi serta instruksi yang ada ke direktori privat yang
-dicetak di terminal. Pertahankan direktori backup dan ownership record.
-Gunakan `--codex-home` dan `--skills-dir` untuk mengisolasi uji coba. `--offline`
-memakai dependensi yang sudah ada di cache uv. Tutup sesi Codex lain yang
-sedang mengubah konfigurasi saat melakukan pemasangan atau pelepasan.
+The installer adds a marked block to `$CODEX_HOME/AGENTS.md` and backs up
+existing configuration and instructions to a private directory whose path
+it prints in the terminal. Keep the backup directory and the ownership
+record. Use `--codex-home` and `--skills-dir` to isolate a trial installation.
+The `--offline` option uses dependencies already in the uv cache. Close
+other Codex sessions that are modifying the configuration before installing
+or uninstalling.
 
-Untuk normal rollback, jalankan `./uninstall.sh --dry-run` lalu
-`./uninstall.sh` dengan lokasi yang sama. Perubahan instruksi di luar blok
-harness dipertahankan. Installer memulihkan file konfigurasi saat registrasi
-gagal. Untuk pemulihan manual setelah kegagalan yang tidak tertangani,
-bandingkan config dan AGENTS.md dengan salinan privat. Salin kembali hanya
-bagian yang perlu dipulihkan jika sudah ada perubahan baru. Backup disimpan
-setelah uninstall.
+To roll back an installation, run `./uninstall.sh --dry-run`, then
+`./uninstall.sh`, using the same paths you used to install. The uninstaller
+preserves instructions outside the harness block. If registration fails,
+the installer restores the configuration files. To recover manually from
+an unhandled failure, compare the configuration and `AGENTS.md` with the
+private backups. If you've made further changes, restore only the sections
+that need recovery. Backups are retained after uninstalling.
 
-## Bukti dan persetujuan
+## Evidence and approvals
 
-Mulai dengan `inspect_project` dan `list_quality_gates`. Gate internal
-`statechart` dan `architecture` langsung tersedia. Tinjau argv dan kode yang
-dipanggil gate command. Persetujuan manusia diberikan sebagai argumen startup
-`--approve DIGEST`, yang bisa diteruskan oleh installer. Untuk mengubah
-workspace, mode, atau daftar persetujuan, lakukan uninstall dan pasang ulang
-dengan opsi baru. Untuk pengembangan langsung, jalankan launcher di bawah
-dengan `--approve DIGEST` sebanyak yang diperlukan. Jangan menaruh token atau
-parameter rahasia di argv maupun konfigurasi proyek.
+Start with `inspect_project` and `list_quality_gates`. The internal
+`statechart` and `architecture` gates are available immediately. Review the
+argument vector (`argv`) and the code each command gate runs. A human can
+approve a gate by passing `--approve DIGEST` at startup. The installer can
+pass this argument through to the server. To change the workspace, mode,
+or approvals, uninstall and reinstall with the updated options. For local
+development, run the launcher below with one `--approve DIGEST` argument
+per approval. Keep tokens and other secrets out of command arguments and
+project configuration.
 
 ```bash
 bundle=marketplace/plugins/labariev-engineering
@@ -69,16 +74,18 @@ LABARIEV_TEST_BWRAP=1 "$bundle/.venv/bin/python" -B -m unittest discover -s test
 "$bundle/.venv/bin/python" -B scripts/demo_inner_loop.py
 ```
 
-Launcher berbicara STDIO MCP dan menunggu client. Gunakan `get_verification_report`
-dan `check_acceptance_criteria` dengan ID dari `run_verification`.
-Konfigurasi JSON ada di [template proyek](marketplace/plugins/labariev-engineering/templates).
-Template mencakup Python/Django, TypeScript/Next.js, Go, SQL, container,
-Kubernetes, GitLab CI/CD dan ML. Periksa [batasan runner](docs/ARCHITECTURE.md)
-sebelum menjalankan proyek yang membutuhkan layanan lokal atau build writable.
+The launcher uses MCP over STDIO and waits for a client. Pass the ID returned
+by `run_verification` to `get_verification_report` and
+`check_acceptance_criteria`. The JSON configuration files are in the
+[project templates](marketplace/plugins/labariev-engineering/templates).
+The templates cover Python/Django, TypeScript/Next.js, Go, SQL, containers,
+Kubernetes, GitLab CI/CD, and machine learning. Review the
+[runner limitations](docs/ARCHITECTURE.md) before running projects that
+require local services or write access during builds.
 
-## Contoh prompt Codex
+## Example Codex prompts
 
-- “Gunakan $inner-loop di proyek contoh. Naikkan batas retry menjadi empat dan buktikan perilaku pada percobaan keempat.”
-- “Gunakan $architecture-guard untuk aturan bahwa modul kebijakan retry tidak boleh mengimpor klien jaringan. Tunjukkan gate gagal pada fixture pelanggaran.”
-- “Gunakan reviewer untuk meninjau diff akhir. Petakan temuan ke file, baris, skenario, dan kriteria yang terdampak.”
-- “Gunakan $runtime-verify untuk menguji checkout pada instance lokal dengan data sintetis. Simpan screenshot bila membantu.”
+- “Use $inner-loop in the example project. Increase the retry limit to four and verify the behavior on the fourth attempt.”
+- “Use $architecture-guard to enforce a rule that the retry policy module cannot import the network client. Show that the gate fails on a fixture that violates the rule.”
+- “Use the reviewer agent to review the final diff. Map each finding to the affected file, line, scenario, and criteria.”
+- “Use $runtime-verify to test checkout on a local instance with synthetic data. Save screenshots if they help.”
