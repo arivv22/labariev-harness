@@ -1,0 +1,6 @@
+{
+  "policy-no-network": {
+    "file": "policy.py",
+    "forbidden_imports": ["socket", "urllib", "requests"]
+  }
+}

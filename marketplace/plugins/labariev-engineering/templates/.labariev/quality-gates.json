@@ -1,0 +1,5 @@
+{
+  "statechart": {"kind": "statechart", "enabled": false},
+  "architecture": {"kind": "architecture", "enabled": false},
+  "unit-tests": {"kind": "command", "enabled": false, "argv": ["python3", "-m", "unittest", "discover"], "timeout": 30}
+}

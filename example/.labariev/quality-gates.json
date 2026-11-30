@@ -1,0 +1,6 @@
+{
+  "statechart": {"kind": "statechart"},
+  "architecture": {"kind": "architecture"},
+  "approved-trial": {"kind": "command", "argv": ["python3", "-I", "-c", "print('offline trial')"], "timeout": 5},
+  "browser": {"kind": "command", "enabled": false}
+}

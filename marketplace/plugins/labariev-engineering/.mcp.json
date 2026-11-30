@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "labariev-harness": {"command": "labariev-harness"}
+  }
+}

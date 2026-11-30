@@ -1,0 +1,7 @@
+{
+  "name": "labariev-engineering",
+  "version": "0.1.0",
+  "description": "Verification-first engineering workflows and local evidence tools.",
+  "skills": "./skills",
+  "mcpServers": "./.mcp.json"
+}

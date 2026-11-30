@@ -1,0 +1,5 @@
+{
+  "reachable-chart": {"description": "States are reachable and event dispatch is deterministic.", "gates": ["statechart"]},
+  "isolated-policy": {"description": "The policy lacks listed absolute networking imports.", "gates": ["architecture"]},
+  "local-cli": {"description": "The CLI retries before attempt 3 and stops thereafter.", "gates": []}
+}

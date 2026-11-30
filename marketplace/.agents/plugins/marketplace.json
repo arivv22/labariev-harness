@@ -1,0 +1,11 @@
+{
+  "name": "labariev-local",
+  "plugins": [
+    {
+      "name": "labariev-engineering",
+      "source": {"source": "local", "path": "./plugins/labariev-engineering"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Developer Tools"
+    }
+  ]
+}

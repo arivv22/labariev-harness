@@ -1,0 +1,8 @@
+{
+  "initial": "waiting",
+  "states": ["waiting", "retrying", "stopped"],
+  "transitions": [
+    {"from": "waiting", "event": "budget_available", "to": "retrying"},
+    {"from": "waiting", "event": "budget_exhausted", "to": "stopped"}
+  ]
+}
