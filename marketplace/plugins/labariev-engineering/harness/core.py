@@ -20,7 +20,7 @@ OUTPUT_LIMIT = 8192
 ID = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 MARKERS = ("pyproject.toml", "manage.py", "package.json", "tsconfig.json", "go.mod",
            "Dockerfile", "compose.yaml", ".gitlab-ci.yml", "FEATURE_MAP.md",
-           "ARCHITECTURE.md", ".labariev")
+           "ARCHITECTURE.md", "AGENTS.md", ".labariev")
 TOOLS = ("python3", "ruff", "pytest", "node", "npm", "go", "semgrep", "gitleaks")
 FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
 
@@ -47,7 +47,7 @@ class Workspace:
     def __init__(self, root):
         selected = Path(root).expanduser().absolute()
         self.root = selected.resolve(strict=True)
-        if selected != self.root or self.root in (Path("/"), Path.home().resolve()):
+        if selected != self.root or self.root in (Path.home().resolve(), *Path.home().resolve().parents):
             raise ValueError("select a canonical project directory")
         fd = os.open("/", FLAGS | os.O_DIRECTORY)
         try:
@@ -59,11 +59,16 @@ class Workspace:
             os.close(fd)
             raise
         self.fd = fd
+        info = os.fstat(fd)
+        self.identity = [str(self.root), info.st_dev, info.st_ino]
 
     def close(self):
         os.close(self.fd)
 
     def read(self, path):
+        return self.read_bytes(path).decode("utf-8")
+
+    def read_bytes(self, path):
         segments = parts(path)
         directory = os.dup(self.fd)
         try:
@@ -74,12 +79,14 @@ class Workspace:
             fd = os.open(segments[-1], FLAGS | os.O_NONBLOCK, dir_fd=directory)
             with os.fdopen(fd, "rb") as stream:
                 info = os.fstat(stream.fileno())
+                if stat.S_ISDIR(info.st_mode):
+                    raise IsADirectoryError(path)
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError("expected a regular file without hard links")
                 data = stream.read(LIMIT + 1)
                 if len(data) > LIMIT:
                     raise ValueError("file exceeds size limit")
-                return data.decode("utf-8")
+                return data
         finally:
             os.close(directory)
 
@@ -137,9 +144,42 @@ def digest_json(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def command_approval(workspace, command):
-    payload = json.dumps([str(workspace.root), command], separators=(",", ":"))
-    return hashlib.sha256(payload.encode()).hexdigest()
+COMMAND_CONFIGS = (
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", ".npmrc",
+    "pyproject.toml", "uv.lock", "requirements.txt", "setup.py", "setup.cfg",
+    "pytest.ini", "conftest.py", "tox.ini", ".ruff.toml", "ruff.toml",
+    "go.mod", "go.sum", "go.work", "tsconfig.json", "Makefile",
+)
+
+
+def command_approval(workspace, command, name=None, entry=None):
+    declared = (entry or {}).get("review_files", [])
+    if not isinstance(declared, list) or len(declared) > 64:
+        raise ValueError("review_files must list up to 64 project files")
+    for path in declared:
+        parts(path)
+    inputs = {}
+    candidates = {path: True for path in declared}
+    for path in COMMAND_CONFIGS if entry is not None else (".git/config",):
+        candidates.setdefault(path, False)
+    for arg in command[1:]:
+        path = arg.partition("=")[2] if arg.startswith("-") else arg
+        if path.startswith("/workspace/"):
+            path = path.removeprefix("/workspace/")
+        if path and not path.startswith(("-", "/")):
+            try:
+                parts(path)
+            except ValueError:
+                continue
+            candidates.setdefault(path, False)
+    for path, required in sorted(candidates.items()):
+        try:
+            inputs[path] = hashlib.sha256(workspace.read_bytes(path)).hexdigest()
+        except (FileNotFoundError, IsADirectoryError):
+            if required:
+                raise ValueError(f"review file must exist and be a regular file: {path}") from None
+            inputs[path] = None
+    return digest_json([workspace.identity, name, entry, command, inputs]), inputs
 
 
 def socket_filter():
@@ -240,10 +280,15 @@ def sandbox_run(workspace, command, timeout):
 
 
 class Harness:
-    def __init__(self, workspace, approvals=()):
+    def __init__(self, workspace, approvals=(), approval_provider=None):
         self.workspace = workspace
-        self.approvals = frozenset(approvals)
+        self._approvals = frozenset(approvals)
+        self.approval_provider = approval_provider
         self.reports = OrderedDict()
+
+    @property
+    def approvals(self):
+        return self.approval_provider() if self.approval_provider else self._approvals
 
     def gates(self):
         gates = self.workspace.data("quality-gates", optional=True)
@@ -267,10 +312,10 @@ class Harness:
             if item["kind"] == "command":
                 try:
                     command = self.command(entry)
-                    digest = command_approval(self.workspace, command)
-                    item.update(command=command, approval_digest=digest,
+                    digest, inputs = command_approval(self.workspace, command, name, entry)
+                    item.update(command=command, review_inputs=inputs, approval_digest=digest,
                                 approved=digest in self.approvals)
-                except ValueError as exc:
+                except (ValueError, OSError) as exc:
                     item["error"] = str(exc)
             listed[name] = item
         return listed
@@ -333,8 +378,8 @@ class Harness:
                 timeout = entry.get("timeout", 15)
                 if type(timeout) is not int or not 1 <= timeout <= 60:
                     raise ValueError("timeout must be between 1 and 60 seconds")
-                if command_approval(self.workspace, command) not in self.approvals:
-                    raise ValueError("exact command requires human startup approval")
+                if command_approval(self.workspace, command, name, entry)[0] not in self.approvals:
+                    raise ValueError("exact command requires human approval")
                 result["command"] = command
                 status, code, output, truncated = sandbox_run(self.workspace, command, min(timeout, budget))
                 result.update(status=status, exit_code=code, output=output, truncated=truncated)
@@ -402,10 +447,10 @@ def changed_files(workspace, approvals=()):
     command = ["/usr/bin/git", "-c", "core.fsmonitor=false", "-c",
                "core.untrackedCache=false", "status", "--porcelain=v1", "-z",
                "--untracked-files=all", "--no-renames", "--ignore-submodules=all"]
-    approval = command_approval(workspace, command)
+    approval, _ = command_approval(workspace, command)
     if approval not in approvals:
         return {"status": "Blocked", "command": command, "exit_code": None,
-                "changes": [], "output": "Git status requires human startup approval",
+                "changes": [], "output": "Git status requires human approval",
                 "approval_digest": approval, "truncated": False}
     status, exit_code, output, truncated = sandbox_run(workspace, command, 5)
     changes = []

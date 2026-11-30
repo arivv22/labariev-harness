@@ -87,6 +87,8 @@ class Setup:
         self.args = args
         self.home = self.canonical(args.codex_home)
         self.skills = self.canonical(args.skills_dir)
+        self.trust = self.home / "labariev-workspaces"
+        self.canonical(self.trust)
         self.managed = self.home / MANAGED
         self.state = self.home / f"{MANAGED}.json"
         self.cache = self.home / "plugins/cache" / MARKET / "labariev-engineering"
@@ -105,7 +107,10 @@ class Setup:
         return selected
 
     def codex(self, *args):
-        subprocess.run(["codex", *args], check=True, cwd=self.home, env=self.env,
+        executable = shutil.which("codex")
+        if not executable:
+            raise ValueError("codex is required")
+        subprocess.run([str(Path(executable).absolute()), *args], check=True, cwd=self.home, env=self.env,
                        timeout=60)
 
     def backup(self, config, guidance):
@@ -125,12 +130,14 @@ class Setup:
         return files
 
     def install(self):
-        if not self.args.workspace:
-            raise ValueError("installation requires --workspace")
-        workspace = self.canonical(self.args.workspace)
-        if not workspace.is_dir() or workspace == Path.home().resolve():
-            raise ValueError("select a project directory")
-        params = {"mode": self.args.mode, "workspace": str(workspace),
+        workspace = self.canonical(self.args.workspace) if self.args.workspace else None
+        if workspace and (not workspace.is_dir() or workspace == Path.home().resolve()
+                          or workspace in self.trust.parents or self.trust in workspace.parents
+                          or workspace == self.trust or workspace in Path.home().resolve().parents):
+            raise ValueError("select a project directory outside the trust store")
+        if self.args.approve and workspace is None:
+            raise ValueError("--approve requires --workspace")
+        params = {"mode": self.args.mode, "workspace": str(workspace) if workspace else None,
                   "skills_dir": str(self.skills), "approvals": sorted(set(self.args.approve))}
         if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in params["approvals"]):
             raise ValueError("--approve expects SHA-256 digests")
@@ -175,7 +182,7 @@ class Setup:
             self.canonical(dst.parent)
             if read_file(dst) is not None:
                 raise ValueError(f"preserving existing file: {dst}")
-        print(f"Mode {self.args.mode}. Codex home {self.home}. Workspace {workspace}.")
+        print(f"Mode {self.args.mode}. Codex home {self.home}. Workspace {workspace or 'dinamis (memerlukan trust)'}.")
         print(f"Pasang {len(files)} berkas peran/skill dan gabungkan blok AGENTS.md.")
         if self.args.dry_run:
             print("Dry run. Backup privat akan dibuat sebelum registrasi.")
@@ -198,19 +205,28 @@ class Setup:
                 dependency_env["UV_OFFLINE"] = "1"
                 if "UV_CACHE_DIR" in os.environ:
                     dependency_env["UV_CACHE_DIR"] = os.environ["UV_CACHE_DIR"]
-            subprocess.run([uv, "sync", "--locked", "--no-dev", "--project", str(bundle)],
+            subprocess.run([str(Path(uv).absolute()), "sync", "--locked", "--no-dev", "--project", str(bundle)],
                            check=True, cwd=bundle, env=dependency_env, timeout=180)
             launch = [str(self.managed / ".venv/bin/python"), "-IB",
-                      str(bundle / "harness/entrypoint.py"), "--workspace", str(workspace)]
+                      str(bundle / "harness/entrypoint.py"), "--trust-dir", str(self.trust)]
+            if workspace:
+                launch.extend(("--workspace", str(workspace)))
             for digest in params["approvals"]:
                 launch.extend(("--approve", digest))
             if self.args.mode == "plugin":
-                plugin_config = {"mcpServers": {MCP: {"command": launch[0], "args": launch[1:]}}}
+                plugin_config = {"mcpServers": {MCP: {"command": launch[0], "args": launch[1:],
+                                                      "env_vars": ["LABARIEV_SESSION_WORKSPACE"]}}}
                 (bundle / ".mcp.json").write_text(json.dumps(plugin_config, indent=2) + "\n")
                 self.codex("plugin", "marketplace", "add", str(self.managed))
                 self.codex("plugin", "add", PLUGIN)
             else:
                 self.codex("mcp", "add", MCP, "--", *launch)
+                raw = read_file(self.config)
+                header = f"[mcp_servers.{MCP}]".encode()
+                if raw.count(header) != 1:
+                    raise ValueError("could not locate the new MCP section")
+                replace_file(self.config, raw.replace(
+                    header, header + b'\nenv_vars = ["LABARIEV_SESSION_WORKSPACE"]', 1))
             installed_config = parsed(read_file(self.config))
             registrations = self.registrations(installed_config)
             required = {"plugins", "marketplaces"} if self.args.mode == "plugin" else {"mcp_servers"}

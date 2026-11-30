@@ -14,8 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = ROOT / "marketplace/plugins/labariev-engineering"
 
 
-async def codex_inventory(home, cwd):
+async def codex_inventory(home, cwd, projects=None, binding=None):
     env = dict(os.environ, CODEX_HOME=str(home), HOME=str(home.parent))
+    env.pop("LABARIEV_SESSION_WORKSPACE", None)
+    if binding:
+        env["LABARIEV_SESSION_WORKSPACE"] = str(binding)
     proc = await asyncio.create_subprocess_exec(
         "codex", "app-server", cwd=cwd, env=env,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -48,10 +51,30 @@ async def codex_inventory(home, cwd):
         await request("initialized", notification=True)
         skills = await request("skills/list", {"cwds": [str(cwd)], "forceReload": True})
         servers = await request("mcpServerStatus/list", {"detail": "toolsAndAuthOnly"})
-        return skills["data"], servers["data"]
+        if projects is None:
+            return skills["data"], servers["data"]
+        server = next(row["name"] for row in servers["data"] if "labariev-harness" in row["name"])
+        threads = []
+        for directory in projects:
+            result = await request("thread/start", {"cwd": str(directory), "ephemeral": True})
+            threads.append(result["thread"]["id"])
+
+        async def call(thread, tool, arguments=None):
+            result = await request("mcpServer/tool/call", {
+                "threadId": thread, "server": server, "tool": tool, "arguments": arguments or {},
+            })
+            return result if result.get("isError") else result["structuredContent"]
+
+        inspection = [await call(t, "inspect_project") for t in threads]
+        if binding:
+            return inspection
+        gates = [await call(t, "list_quality_gates") for t in threads[:2]]
+        reports = [await call(t, "run_verification") for t in threads[:2]]
+        foreign = await call(threads[1], "get_verification_report", {"report_id": reports[0]["id"]})
+        return inspection, gates, reports, foreign
     finally:
         if proc.returncode is None:
-            proc.terminate()
+            proc.kill()
         await proc.wait()
 
 
@@ -71,7 +94,7 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(set(json.loads((BUNDLE / manifest["mcpServers"]).read_text())["mcpServers"]),
                          {"labariev-harness"})
         skills = sorted((BUNDLE / manifest["skills"]).glob("*/SKILL.md"))
-        self.assertEqual(len(skills), 11)
+        self.assertEqual(len(skills), 12)
         for p in skills:
             frontmatter = yaml.safe_load(p.read_text().split("---", 2)[1])
             self.assertEqual(frontmatter["name"], p.parent.name)
@@ -88,7 +111,16 @@ class PackagingTests(unittest.TestCase):
                 (home / "config.toml").write_bytes(config)
                 (home / "AGENTS.md").write_bytes(instructions)
                 args = ["--codex-home", str(home), "--skills-dir", str(skills)]
-                install = ["--workspace", str(ROOT / "example"), "--mode", mode]
+                install = ["--mode", mode]
+                project_a = Path(tmp) / "project-a"
+                project_b = Path(tmp) / "project-b"
+                untrusted = Path(tmp) / "untrusted"
+                untrusted.mkdir()
+                for project in (project_a, project_b):
+                    shutil.copytree(ROOT / "example", project)
+                    (project / "subdir").mkdir()
+                subprocess.run(["git", "init", "-q", str(project_a)], check=True)
+                (project_b / "policy.py").write_text("from urllib.request import urlopen\n")
                 if os.getenv("UV_CACHE_DIR"):
                     install.append("--offline")
 
@@ -113,6 +145,60 @@ class PackagingTests(unittest.TestCase):
                 data, servers = asyncio.run(asyncio.wait_for(codex_inventory(home, ROOT / "example"), 30))
                 discovered = {item["name"] for group in data for item in group["skills"]}
                 self.assertTrue(any(name.endswith("inner-loop") for name in discovered), discovered)
+                self.assertTrue(any(name.endswith("project-bootstrap") for name in discovered), discovered)
+                self.assertEqual(len(list((home / "agents").glob("*.toml"))), 6)
+
+                def administer(*args):
+                    return subprocess.run([str(ROOT / "workspace.sh"), *map(str, args)],
+                                          env=dict(os.environ, CODEX_HOME=str(home)),
+                                          capture_output=True, text=True, timeout=10)
+
+                alias = Path(tmp) / "project-alias"
+                alias.symlink_to(project_a, target_is_directory=True)
+                for invalid in (alias, project_a / "../project-b"):
+                    self.assertNotEqual(administer("trust", invalid).returncode, 0)
+
+                for project in (project_a / "subdir", project_b):
+                    result = administer("trust", project)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                destinations = [project_a / "subdir", project_b, untrusted]
+
+                def inspect_threads(binding=None):
+                    return asyncio.run(asyncio.wait_for(
+                        codex_inventory(home, untrusted, destinations, binding), 35))
+
+                inspection, gates, reports, foreign = inspect_threads()
+                self.assertEqual([row["workspace"] for row in inspection],
+                                 [str(project_a), str(project_b), None])
+                self.assertTrue(foreign["isError"])
+                self.assertEqual(reports[1]["results"][1]["status"], "Failed")
+                digest = gates[0]["approved-trial"]["approval_digest"]
+                self.assertNotEqual(administer("approve", project_b, digest).returncode, 0)
+                result = administer("approve", project_a, digest)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                _, gates, _, _ = inspect_threads()
+                self.assertTrue(gates[0]["approved-trial"]["approved"])
+                self.assertFalse(gates[1]["approved-trial"]["approved"])
+                self.assertEqual([row["workspace"] for row in inspect_threads(binding=project_b)],
+                                 [None, str(project_b), None])
+
+                prompt = subprocess.run(["codex", "debug", "prompt-input", "probe"],
+                                        cwd=project_b, env=dict(os.environ, CODEX_HOME=str(home),
+                                                                HOME=tmp),
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(prompt.returncode, 0, prompt.stderr)
+                self.assertIn("Keep this.", prompt.stdout)
+                self.assertIn("Use the project-bootstrap skill", prompt.stdout)
+                tools = [tool for item in json.loads(prompt.stdout)
+                         if item.get("type") == "additional_tools"
+                         for namespace in item["tools"]
+                         for tool in namespace.get("tools", ())]
+                spawn = next(tool for tool in tools if tool["name"] == "spawn_agent")
+                roles = spawn["parameters"]["properties"]["agent_type"]["description"]
+                for path in (ROOT / "agents").glob("*.toml"):
+                    agent = tomllib.loads(path.read_text())
+                    self.assertIn(agent["name"] + ": {", roles)
+                    self.assertIn(agent["description"], roles)
                 mcp = [server for server in servers if "labariev-harness" in server["name"]]
                 self.assertEqual(len(mcp), 1, [(s["name"], s.get("toolsError")) for s in servers])
                 self.assertEqual(len(mcp[0]["tools"]), 10, mcp[0].get("toolsError"))

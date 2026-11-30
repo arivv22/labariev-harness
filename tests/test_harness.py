@@ -95,6 +95,35 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(self.harness.run()["results"][0]["status"], "Blocked")
             runner.assert_not_called()
 
+    def test_material_command_changes_require_review(self):
+        script = self.root / "check.py"
+        script.write_text("raise SystemExit(7)\n")
+        settings = self.root / "settings.json"
+        settings.write_text("{}")
+        entry = {"kind": "command", "argv": ["python3", "-I", "check.py"],
+                 "review_files": ["settings.json"], "timeout": 5}
+        self.config("quality-gates", {"test": entry})
+        proposal = self.harness.list_gates()["test"]
+        self.assertIsNotNone(proposal["review_inputs"]["check.py"])
+        self.assertIsNotNone(proposal["review_inputs"]["settings.json"])
+        approved = Harness(self.harness.workspace, [proposal["approval_digest"]])
+        for path in (script, settings, self.root / "pyproject.toml"):
+            with self.subTest(path=path.name):
+                before = path.read_text() if path.exists() else None
+                path.write_text("changed")
+                with patch("core.sandbox_run") as runner:
+                    self.assertFalse(approved.list_gates()["test"]["approved"])
+                    self.assertEqual(approved.run()["results"][0]["status"], "Blocked")
+                    runner.assert_not_called()
+                if before is None:
+                    path.unlink()
+                else:
+                    path.write_text(before)
+        self.config("quality-gates", {"test": dict(entry, timeout=15)})
+        self.assertFalse(approved.list_gates()["test"]["approved"])
+        self.config("quality-gates", {"renamed": entry})
+        self.assertFalse(approved.list_gates()["renamed"]["approved"])
+
     def test_chart_reachability_and_determinism(self):
         chart = self.harness.workspace.data("statechart")
         chart["states"].append("orphan")

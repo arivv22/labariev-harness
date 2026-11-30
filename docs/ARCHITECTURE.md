@@ -18,7 +18,7 @@ flowchart LR
 
 ## Workspace dan data
 
-Operator menentukan satu path kanonis saat startup. Server memegang descriptor
+Server memilih proyek dari direktori kerja thread Codex atau binding eksplisit dan memeriksa trust privat. Mode fixed mengikat path yang dipilih operator. Server memegang descriptor
 direktori dan membuka berkas relatif dengan `O_NOFOLLOW` di setiap komponen.
 Pembacaan menolak path absolut, traversal, symlink, hard link, perangkat dan FIFO.
 Tool dokumen hanya membaca nama yang sudah ditentukan. File dibatasi 128 KiB.
@@ -26,11 +26,12 @@ Pilih workspace tanpa data sensitif. Hasil dan nama file repo adalah masukan tak
 tepercaya dan bisa berisi instruksi atau isi sensitif.
 
 Gate internal hanya memeriksa data. Gate eksternal memakai allowlist executable
-`/usr/bin`, argumen berformat array, dan digest atas path workspace dan argv
-kanonis. Perubahan argv memerlukan persetujuan baru. Digest tidak mengikat kode
-yang secara transitif dipanggil oleh npm, Python, atau Git. Tinjau juga perubahan
-pada script, hook, filter, plugin, dan dependensi sebelum memakai persetujuan
-yang sama. `get_changed_files` meminta persetujuan Git dengan mekanisme sama.
+`/usr/bin`, argv berupa array, dan digest atas identitas workspace, definisi
+gate, argv, dan isi berkas yang ditinjau. Perubahan input tersebut memerlukan
+persetujuan baru. Gunakan `review_files` untuk mencakup script, hook, filter,
+plugin, atau konfigurasi yang dimuat secara transitif. `get_changed_files`
+meminta persetujuan untuk Git status dan mencakup konfigurasi Git lokal bila
+tersedia. Trust dan persetujuan diubah lewat CLI manusia di luar workspace.
 
 Bubblewrap memasang workspace read-only, menyediakan `/tmp` sementara berkapasitas 64 MiB, membuat
 namespace baru, memblokir user namespace lanjutan, dan menjalankan argv dengan
@@ -63,10 +64,10 @@ penting di luar proses dan catat revisi atau fingerprint diff.
 
 ## Kepemilikan pemasangan
 
-Mode standalone mendaftarkan satu MCP global dan sebelas skill ke direktori
+Mode standalone mendaftarkan satu MCP global dan dua belas skill ke direktori
 skill pengguna. Mode plugin mendaftarkan marketplace dan plugin, lalu memuat
 MCP dan skill dari paket. Keduanya memasang enam TOML peran secara terpisah.
 Pemasangan mencadangkan config dan instruksi secara privat dan melacak file
 milik harness. Penghapusan berhenti jika aset instalasi telah diedit. Pilih satu
-mode dan satu workspace per konfigurasi. Instruksi role dan skill bergantung
+mode per konfigurasi. Setiap proses MCP mengikat satu workspace. Instruksi role dan skill bergantung
 pada kebijakan sandbox serta approval sesi induk.
